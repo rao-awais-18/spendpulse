@@ -1,13 +1,14 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   Activity, AlertTriangle, Database, Flame, Layers,
-  RefreshCw, ShieldAlert, Zap, CheckCircle2, Clock, Plus
+  RefreshCw, ShieldAlert, Zap, CheckCircle2, Clock, Plus, Volume2, VolumeX
 } from "lucide-react";
 import {
   ResponsiveContainer, AreaChart, Area, XAxis, YAxis,
   Tooltip, CartesianGrid, PieChart, Pie, Cell
 } from "recharts";
 import { api } from "./lib/api";
+import { sounds } from "./lib/sounds";
 
 const COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#ef4444", "#a855f7"];
 
@@ -21,6 +22,7 @@ export default function App() {
   const [rules, setRules] = useState([]);
   const [loading, setLoading] = useState(false);
   const [toast, setToast] = useState(null);
+  const [soundOn, setSoundOn] = useState(true);
 
   // Rule form state
   const [ruleForm, setRuleForm] = useState({
@@ -63,6 +65,7 @@ export default function App() {
   const handleSimulate = async (type, provider = "OpenAI", endpoint = "/api/v1/chat") => {
     try {
       const res = await api.post("/simulate-spike", { type, provider, endpoint });
+      if (soundOn) { type === "SPIKE" ? sounds.spike() : sounds.success(); }
       showToast(
         type === "SPIKE"
           ? `Spike injected! +$${res.data.totalInjectedUsd} across ${res.data.injectedLogs} logs`
@@ -78,6 +81,7 @@ export default function App() {
   const handleAnomalyStatus = async (id, status) => {
     try {
       await api.patch(`/anomalies/${id}`, { status });
+      if (soundOn) sounds.success();
       showToast(`Alert marked as ${status}`);
       fetchAll();
     } catch {
@@ -90,6 +94,7 @@ export default function App() {
     setRuleError("");
     try {
       await api.post("/alert-rules", ruleForm);
+      if (soundOn) sounds.success();
       showToast("Alert rule created (passed $jsonSchema validation)");
       setRuleForm({ name: "", provider: "OpenAI", thresholdUsd: 2.0, multiplier: 3.0 });
       fetchAll();
@@ -135,7 +140,7 @@ export default function App() {
               return (
                 <button
                   key={item.id}
-                  onClick={() => setTab(item.id)}
+                  onClick={() => { if (soundOn) sounds.click(); setTab(item.id); }}
                   className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition ${
                     active
                       ? "bg-zinc-800/90 text-white font-medium"
@@ -157,7 +162,14 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="border-t border-zinc-800 pt-4 space-y-2">
+                <div className="border-t border-zinc-800 pt-4 space-y-2">
+          <button
+            onClick={() => setSoundOn((prev) => !prev)}
+            className="w-full flex items-center justify-center gap-2 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border border-zinc-800 rounded-lg py-1.5 text-xs font-medium transition cursor-pointer"
+          >
+            {soundOn ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5 text-zinc-500" />}
+            {soundOn ? "Sound Effects: On" : "Sound Effects: Off"}
+          </button>
           <button
             onClick={() => handleSimulate("SPIKE")}
             className="w-full flex items-center justify-center gap-2 bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 rounded-lg py-2 text-xs font-medium transition cursor-pointer"
