@@ -380,16 +380,31 @@ export default function App() {
               <div className="bg-zinc-900/70 border border-zinc-800 rounded-xl p-5 space-y-4">
                 <h3 className="text-sm font-semibold text-white">Log Custom API / Service</h3>
                 <form onSubmit={handleCustomIngest} className="space-y-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <input type="text" placeholder="Provider (e.g. Gemini)" value={ingestForm.provider} onChange={(e) => setIngestForm({ ...ingestForm, provider: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
-                    <input type="text" placeholder="Endpoint (e.g. /api/ask)" value={ingestForm.endpoint} onChange={(e) => setIngestForm({ ...ingestForm, endpoint: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Provider / Service</label>
+                      <input type="text" placeholder="e.g. Brevo, OpenAI" value={ingestForm.provider} onChange={(e) => setIngestForm({ ...ingestForm, provider: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Endpoint Path</label>
+                      <input type="text" placeholder="e.g. /v3/smtp/email" value={ingestForm.endpoint} onChange={(e) => setIngestForm({ ...ingestForm, endpoint: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
+                    </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    <input type="number" step="0.01" placeholder={`Cost (${cur.symbol})`} value={ingestForm.costAmount} onChange={(e) => setIngestForm({ ...ingestForm, costAmount: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
-                    <input type="number" placeholder="Latency (ms)" value={ingestForm.latencyMs} onChange={(e) => setIngestForm({ ...ingestForm, latencyMs: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" />
-                    <select value={ingestForm.statusCode} onChange={(e) => setIngestForm({ ...ingestForm, statusCode: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white">
-                      <option value="200">200 OK</option><option value="429">429 Limit</option><option value="500">500 Error</option>
-                    </select>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Cost ({cur.symbol})</label>
+                      <input type="number" step="0.01" placeholder="0.00" value={ingestForm.costAmount} onChange={(e) => setIngestForm({ ...ingestForm, costAmount: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Latency (ms)</label>
+                      <input type="number" placeholder="240" value={ingestForm.latencyMs} onChange={(e) => setIngestForm({ ...ingestForm, latencyMs: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">HTTP Status</label>
+                      <select value={ingestForm.statusCode} onChange={(e) => setIngestForm({ ...ingestForm, statusCode: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white">
+                        <option value="200">200 OK</option><option value="429">429 Limit</option><option value="500">500 Error</option>
+                      </select>
+                    </div>
                   </div>
                   <button type="submit" className="w-full flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium py-2 rounded-lg transition cursor-pointer"><Send className="w-3.5 h-3.5" /> Ingest Log ({currency})</button>
                 </form>
@@ -410,11 +425,23 @@ export default function App() {
                 {editingRuleId && <button onClick={() => { setEditingRuleId(null); setRuleForm({ name: "", provider: "OpenAI", thresholdUsd: 2.0, multiplier: 3.0 }); }} className="text-xs text-zinc-400 hover:text-white flex items-center gap-1 cursor-pointer"><X className="w-3.5 h-3.5" /> Cancel</button>}
               </div>
               <form onSubmit={handleSaveRule} className="space-y-3">
-                <input type="text" placeholder="Rule Name" value={ruleForm.name} onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
-                <div className="grid grid-cols-3 gap-2">
-                  <select value={ruleForm.provider} onChange={(e) => setRuleForm({ ...ruleForm, provider: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white"><option>OpenAI</option><option>AWS</option><option>Stripe</option><option>Twilio</option><option>ALL</option></select>
-                  <input type="number" step="0.1" placeholder={`Min (${cur.symbol})`} value={ruleForm.thresholdUsd} onChange={(e) => setRuleForm({ ...ruleForm, thresholdUsd: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white" />
-                  <input type="number" step="0.5" placeholder="Multiplier (x)" value={ruleForm.multiplier} onChange={(e) => setRuleForm({ ...ruleForm, multiplier: e.target.value })} className="bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white" />
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">Rule Name</label>
+                  <input type="text" placeholder="e.g. OpenAI Hourly Limit" value={ruleForm.name} onChange={(e) => setRuleForm({ ...ruleForm, name: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white" required />
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">Provider</label>
+                    <select value={ruleForm.provider} onChange={(e) => setRuleForm({ ...ruleForm, provider: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white"><option>OpenAI</option><option>AWS</option><option>Stripe</option><option>Twilio</option><option>ALL</option></select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">Min Spend ({cur.symbol})</label>
+                    <input type="number" step="0.1" placeholder="2.00" value={ruleForm.thresholdUsd} onChange={(e) => setRuleForm({ ...ruleForm, thresholdUsd: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white" />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">Spike Multiplier (x)</label>
+                    <input type="number" step="0.5" placeholder="3" value={ruleForm.multiplier} onChange={(e) => setRuleForm({ ...ruleForm, multiplier: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white" />
+                  </div>
                 </div>
                 {ruleError && <p className="text-[11px] text-red-400 bg-red-500/10 border border-red-500/20 p-2 rounded-lg font-mono">{ruleError}</p>}
                 <button type="submit" className="w-full flex items-center justify-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium py-2 rounded-lg transition cursor-pointer"><Plus className="w-3.5 h-3.5" /> {editingRuleId ? "Update Rule" : "Add Rule"}</button>
