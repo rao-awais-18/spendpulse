@@ -4,32 +4,40 @@ import { connectDB } from "../config/db.js";
 
 const router = express.Router();
 
-// GET /api/v1/analytics/overview — KPIs, $setWindowFields anomaly detection, provider share, top endpoints
+// Helper: Fetch active global/provider multiplier from alert_rules
+async function getActiveThreshold(db, provider = "ALL") {
+  const rules = await db
+    .collection("alert_rules")
+    .find({ enabled: true, provider: { $in: [provider, "ALL"] } })
+    .sort({ multiplier: 1 })
+    .toArray();
+  const specific = rules.find((r) => r.provider === provider);
+  const chosen = specific || rules[0];
+  return chosen
+    ? { thresholdUsd: chosen.thresholdUsd, multiplier: chosen.multiplier, name: chosen.name }
+    : { thresholdUsd: 1.5, multiplier: 2.2, name: "Default Fallback" };
+}
+
+// GET /api/v1/analytics/overview
 router.get("/analytics/overview", async (req, res) => {
   try {
     const db = await connectDB();
     const hours = Number(req.query.hours) || 48;
     const since = new Date(Date.now() - hours * 3600 * 1000);
+    const activeRule = await getActiveThreshold(db, "ALL");
 
-    // 1. $setWindowFields pipeline: Hourly spend vs 6-hour rolling baseline
     const timeline = await db.collection("api_logs").aggregate([
-      { $match: { timestamp: { $gte: since } } },
+      { $match: { timestamp: {$gte: since } } },
       {
         $group: {
-          _id: {
-            $dateTrunc: { date: "$timestamp", unit: "hour" },
-          },
+          _id: { $dateTrunc: { date: "$timestamp", unit: "hour" } },
           spendUsd: { $sum: "$costUsd" },
           calls: { $sum: 1 },
           avgLatencyMs: { $avg: "$latencyMs" },
-          errors: {
-            $sum: { $cond: [{ $gte: ["$statusCode", 400] }, 1, 0] },
-          },
+          errors: { $sum: {$cond: [{ $gte: ["$statusCode", 400] }, 1, 0] } },
         },
       },
-      { $sort: { _id: 1 } },
-      {
-        $setWindowFields: {
+      { $sort: { _id: 1 } }, {$setWindowFields: {
           sortBy: { _id: 1 },
           output: {
             baselineUsd: {
@@ -44,23 +52,23 @@ router.get("/analytics/overview", async (req, res) => {
           _id: 0,
           hour: "$_id",
           spendUsd: { $round: ["$spendUsd", 2] },
-          baselineUsd: { $round: [{ $ifNull: ["$baselineUsd", "$spendUsd"] }, 2] },
+          baselineUsd: { $round: [{$ifNull: ["$baselineUsd", "$spendUsd"] }, 2] },
           calls: 1,
           avgLatencyMs: { $round: ["$avgLatencyMs", 0] },
           errors: 1,
           isAnomaly: {
             $and: [
               { $gt: ["$baselineUsd", 0] },
-              { $gte: ["$spendUsd", { $multiply: ["$baselineUsd", 2.2] }] },
+              { $gte: ["$spendUsd", activeRule.thresholdUsd] },
+              { $gte: ["$spendUsd", { $multiply: ["$baselineUsd", activeRule.multiplier] }] },
             ],
           },
         },
       },
     ]).toArray();
 
-    // 2. Provider Share (Donut Chart)
     const providerBreakdown = await db.collection("api_logs").aggregate([
-      { $match: { timestamp: { $gte: since } } },
+      { $match: { timestamp: {$gte: since } } },
       {
         $group: {
           _id: "$meta.provider",
@@ -68,9 +76,7 @@ router.get("/analytics/overview", async (req, res) => {
           calls: { $sum: 1 },
         },
       },
-      { $sort: { spendUsd: -1 } },
-      {
-        $project: {
+      { $sort: { spendUsd: -1 } }, {$project: {
           _id: 0,
           provider: "$_id",
           spendUsd: { $round: ["$spendUsd", 2] },
@@ -79,9 +85,8 @@ router.get("/analytics/overview", async (req, res) => {
       },
     ]).toArray();
 
-    // 3. Top Cost-Driving Endpoints
     const topEndpoints = await db.collection("api_logs").aggregate([
-      { $match: { timestamp: { $gte: since } } },
+      { $match: { timestamp: {$gte: since } } },
       {
         $group: {
           _id: { provider: "$meta.provider", endpoint: "$meta.endpoint" },
@@ -91,9 +96,7 @@ router.get("/analytics/overview", async (req, res) => {
         },
       },
       { $sort: { spendUsd: -1 } },
-      { $limit: 6 },
-      {
-        $project: {
+      { $limit: 8 }, {$project: {
           _id: 0,
           provider: "$_id.provider",
           endpoint: "$_id.endpoint",
@@ -104,10 +107,7 @@ router.get("/analytics/overview", async (req, res) => {
       },
     ]).toArray();
 
-    // 4. Summary KPIs
-    const totalSpend = Number(
-      timeline.reduce((acc, row) => acc + row.spendUsd, 0).toFixed(2)
-    );
+    const totalSpend = Number(timeline.reduce((acc, row) => acc + row.spendUsd, 0).toFixed(2));
     const totalCalls = timeline.reduce((acc, row) => acc + row.calls, 0);
     const openAnomalies = await db.collection("anomalies").countDocuments({ status: "OPEN" });
     const projectedMonthlyBurn = Number(((totalSpend / hours) * 24 * 30).toFixed(2));
@@ -120,6 +120,7 @@ router.get("/analytics/overview", async (req, res) => {
         totalCalls,
         topEndpoint: topEndpoints[0]?.endpoint || "N/A",
       },
+      activeRule,
       timeline,
       providerBreakdown,
       topEndpoints,
@@ -130,7 +131,18 @@ router.get("/analytics/overview", async (req, res) => {
   }
 });
 
-// GET /api/v1/logs — Filtered logs + LIVE .explain("executionStats") proof for viva
+// GET /api/v1/providers — Distinct providers currently logged
+router.get("/providers", async (req, res) => {
+  try {
+    const db = await connectDB();
+    const list = await db.collection("api_logs").distinct("meta.provider");
+    res.json(list.filter(Boolean).sort());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/v1/logs
 router.get("/logs", async (req, res) => {
   try {
     const db = await connectDB();
@@ -139,20 +151,10 @@ router.get("/logs", async (req, res) => {
     if (provider && provider !== "ALL") filter["meta.provider"] = provider;
     if (endpoint) filter["meta.endpoint"] = endpoint;
 
-    const cursor = db
-      .collection("api_logs")
-      .find(filter)
-      .sort({ timestamp: -1 })
-      .limit(Math.min(Number(limit), 200));
-
+    const maxDocs = Math.min(Number(limit), 200);
     const [logs, explain] = await Promise.all([
-      cursor.toArray(),
-      db
-        .collection("api_logs")
-        .find(filter)
-        .sort({ timestamp: -1 })
-        .limit(Math.min(Number(limit), 200))
-        .explain("executionStats"),
+      db.collection("api_logs").find(filter).sort({ timestamp: -1 }).limit(maxDocs).toArray(),
+      db.collection("api_logs").find(filter).sort({ timestamp: -1 }).limit(maxDocs).explain("executionStats"),
     ]);
 
     const stats = explain.executionStats || {};
@@ -175,29 +177,59 @@ router.get("/logs", async (req, res) => {
   }
 });
 
-// POST /api/v1/ingest — Ingest single API log event
+// POST /api/v1/ingest — Custom API/Service manual log ingestion
 router.post("/ingest", async (req, res) => {
   try {
     const db = await connectDB();
-    const { provider, endpoint, tenantId = "tenant_alpha", costUsd, latencyMs = 200, statusCode = 200 } = req.body;
-    if (!provider || !endpoint || typeof costUsd !== "number") {
+    const {
+      provider,
+      endpoint,
+      tenantId = "default_app",
+      costUsd,
+      latencyMs = 200,
+      statusCode = 200,
+    } = req.body;
+
+    if (!provider || !endpoint || isNaN(Number(costUsd))) {
       return res.status(400).json({ error: "provider, endpoint, and numeric costUsd are required" });
     }
+
+    const numericCost = Number(costUsd);
     const doc = {
       timestamp: new Date(),
-      meta: { provider, endpoint, tenantId },
-      costUsd,
-      latencyMs,
-      statusCode,
+      meta: { provider: String(provider).trim(), endpoint: String(endpoint).trim(), tenantId: String(tenantId).trim() },
+      costUsd: numericCost,
+      latencyMs: Number(latencyMs) || 200,
+      statusCode: Number(statusCode) || 200,
     };
+
     await db.collection("api_logs").insertOne(doc);
-    res.status(201).json({ ok: true, doc });
+
+    // Check against active alert rules
+    const rule = await getActiveThreshold(db, doc.meta.provider);
+    let triggeredAnomaly = null;
+    if (numericCost >= rule.thresholdUsd) {
+      triggeredAnomaly = {
+        provider: doc.meta.provider,
+        endpoint: doc.meta.endpoint,
+        severity: numericCost >= rule.thresholdUsd * 2 ? "CRITICAL" : "WARNING",
+        status: "OPEN",
+        multiplier: Number((numericCost / Math.max(rule.thresholdUsd, 0.1)).toFixed(1)),
+        actualSpendUsd: numericCost,
+        baselineSpendUsd: rule.thresholdUsd,
+        message: `Threshold exceeded on ${doc.meta.provider} ${doc.meta.endpoint} (rule: ${rule.name})`,
+        detectedAt: new Date(),
+      };
+      await db.collection("anomalies").insertOne(triggeredAnomaly);
+    }
+
+    res.status(201).json({ ok: true, doc, triggeredAnomaly });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// POST /api/v1/simulate-spike — Live demo button for viva!
+// POST /api/v1/simulate-spike
 router.post("/simulate-spike", async (req, res) => {
   try {
     const db = await connectDB();
@@ -217,18 +249,19 @@ router.post("/simulate-spike", async (req, res) => {
 
     await db.collection("api_logs").insertMany(batch);
     const totalInjected = Number(batch.reduce((s, x) => s + x.costUsd, 0).toFixed(2));
+    const rule = await getActiveThreshold(db, provider);
 
     let createdAnomaly = null;
-    if (type === "SPIKE") {
+    if (type === "SPIKE" && totalInjected >= rule.thresholdUsd) {
       createdAnomaly = {
         provider,
         endpoint,
         severity: "CRITICAL",
         status: "OPEN",
-        multiplier: Number((3.4 + Math.random() * 1.8).toFixed(1)),
+        multiplier: Number((totalInjected / Math.max(rule.thresholdUsd, 0.1)).toFixed(1)),
         actualSpendUsd: totalInjected,
-        baselineSpendUsd: 1.25,
-        message: `Live spike simulated on ${provider} ${endpoint} ($${totalInjected} injected)`,
+        baselineSpendUsd: rule.thresholdUsd,
+        message: `Spike detected on ${provider} ${endpoint} (rule: ${rule.name})`,
         detectedAt: new Date(),
       };
       await db.collection("anomalies").insertOne(createdAnomaly);
@@ -239,6 +272,7 @@ router.post("/simulate-spike", async (req, res) => {
       injectedLogs: batch.length,
       totalInjectedUsd: totalInjected,
       anomaly: createdAnomaly,
+      evaluatedRule: rule,
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -251,11 +285,7 @@ router.get("/anomalies", async (req, res) => {
     const db = await connectDB();
     const { status } = req.query;
     const filter = status && status !== "ALL" ? { status } : {};
-    const anomalies = await db
-      .collection("anomalies")
-      .find(filter)
-      .sort({ detectedAt: -1 })
-      .toArray();
+    const anomalies = await db.collection("anomalies").find(filter).sort({ detectedAt: -1 }).toArray();
     res.json(anomalies);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -270,16 +300,14 @@ router.patch("/anomalies/:id", async (req, res) => {
     if (!["OPEN", "ACKNOWLEDGED", "RESOLVED"].includes(status)) {
       return res.status(400).json({ error: "Invalid status" });
     }
-    await db
-      .collection("anomalies")
-      .updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status } });
+    await db.collection("anomalies").updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status } });
     res.json({ ok: true, id: req.params.id, status });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// GET & POST /api/v1/alert-rules (tests $jsonSchema validation live!)
+// GET /api/v1/alert-rules
 router.get("/alert-rules", async (req, res) => {
   try {
     const db = await connectDB();
@@ -290,12 +318,13 @@ router.get("/alert-rules", async (req, res) => {
   }
 });
 
+// POST /api/v1/alert-rules
 router.post("/alert-rules", async (req, res) => {
   try {
     const db = await connectDB();
     const { name, provider, thresholdUsd, multiplier } = req.body;
     const rule = {
-      name,
+      name: String(name).trim(),
       provider,
       thresholdUsd: Number(thresholdUsd),
       multiplier: Number(multiplier),
@@ -305,8 +334,40 @@ router.post("/alert-rules", async (req, res) => {
     const result = await db.collection("alert_rules").insertOne(rule);
     res.status(201).json({ ...rule, _id: result.insertedId });
   } catch (err) {
-    // Returns MongoDB $jsonSchema validation error directly for demo!
     res.status(400).json({ error: err.message });
+  }
+});
+
+// PATCH /api/v1/alert-rules/:id (Edit threshold/multiplier or Toggle enabled)
+router.patch("/alert-rules/:id", async (req, res) => {
+  try {
+    const db = await connectDB();
+    const updates = {};
+    if (req.body.name !== undefined) updates.name = String(req.body.name).trim();
+    if (req.body.provider !== undefined) updates.provider = req.body.provider;
+    if (req.body.thresholdUsd !== undefined) updates.thresholdUsd = Number(req.body.thresholdUsd);
+    if (req.body.multiplier !== undefined) updates.multiplier = Number(req.body.multiplier);
+    if (req.body.enabled !== undefined) updates.enabled = Boolean(req.body.enabled);
+
+    await db.collection("alert_rules").updateOne(
+      { _id: new ObjectId(req.params.id) },
+      { $set: updates }
+    );
+    const updated = await db.collection("alert_rules").findOne({ _id: new ObjectId(req.params.id) });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// DELETE /api/v1/alert-rules/:id
+router.delete("/alert-rules/:id", async (req, res) => {
+  try {
+    const db = await connectDB();
+    await db.collection("alert_rules").deleteOne({ _id: new ObjectId(req.params.id) });
+    res.json({ ok: true, deletedId: req.params.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
