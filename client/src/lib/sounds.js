@@ -26,15 +26,14 @@ export function playTone(freq, duration = 0.12, type = "sine", volume = 0.08, de
   osc.stop(ctx.currentTime + delay + duration);
 }
 
+function playFile(path, volume = 0.5) {
+  const audio = new Audio(path);
+  audio.volume = volume;
+  audio.play().catch(() => {});
+}
+
 export const sounds = {
-  click: () => playTone(520, 0.05, "triangle", 0.04),
-  success: () => {
-    playTone(587.33, 0.12, "sine", 0.07, 0);
-    playTone(880, 0.18, "sine", 0.07, 0.09);
-  },
-  spike: () => {
-    playTone(620, 0.14, "sawtooth", 0.05, 0);
-    playTone(440, 0.16, "sawtooth", 0.05, 0.12);
-    playTone(620, 0.18, "sawtooth", 0.05, 0.25);
-  },
+  click: () => playFile("/sounds/click.wav", 0.35),
+  success: () => playFile("/sounds/success-beep.wav", 0.5),
+  spike: () => playFile("/sounds/deep-warning-beep.wav", 0.6),
 };
