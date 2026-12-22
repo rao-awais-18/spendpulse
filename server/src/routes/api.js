@@ -1,10 +1,29 @@
-import express from "express";
+﻿import express from "express";
 import { ObjectId } from "mongodb";
 import { connectDB } from "../config/db.js";
 
 const router = express.Router();
 
-// Helper: Fetch active global/provider multiplier from alert_rules
+// Helper: Fire Discord/Slack/Generic Webhook on CRITICAL anomaly
+async function sendWebhookAlert(db, anomaly) {
+  try {
+    const users = await db.collection("users").find({ webhookUrl: { $ne: "" } }).toArray();
+    for (const u of users) {
+      if (!u.webhookUrl) continue;
+      const payload = u.webhookUrl.includes("discord.com")
+        ? { content: `**[SpendPulse ${anomaly.severity}]** ${anomaly.message} (${anomaly.provider} \`${anomaly.endpoint}\`)` }
+        : { text: `[SpendPulse ${anomaly.severity}] ${anomaly.message} (${anomaly.provider} ${anomaly.endpoint})` };
+
+      fetch(u.webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    }
+  } catch {}
+}
+
+// Helper: Fetch active threshold rule for a provider
 async function getActiveThreshold(db, provider = "ALL") {
   const rules = await db
     .collection("alert_rules")
@@ -14,8 +33,13 @@ async function getActiveThreshold(db, provider = "ALL") {
   const specific = rules.find((r) => r.provider === provider);
   const chosen = specific || rules[0];
   return chosen
-    ? { thresholdUsd: chosen.thresholdUsd, multiplier: chosen.multiplier, name: chosen.name }
-    : { thresholdUsd: 1.5, multiplier: 2.2, name: "Default Fallback" };
+    ? {
+        thresholdUsd: chosen.thresholdUsd,
+        multiplier: chosen.multiplier,
+        maxCallsPerDay: chosen.maxCallsPerDay ?? null,
+        name: chosen.name,
+      }
+    : { thresholdUsd: 1.5, multiplier: 2.2, maxCallsPerDay: null, name: "Default Fallback" };
 }
 
 // GET /api/v1/analytics/overview
@@ -27,23 +51,22 @@ router.get("/analytics/overview", async (req, res) => {
     const activeRule = await getActiveThreshold(db, "ALL");
 
     const timeline = await db.collection("api_logs").aggregate([
-      { $match: { timestamp: {$gte: since } } },
+      { $match: { timestamp: { $gte: since } } },
       {
         $group: {
           _id: { $dateTrunc: { date: "$timestamp", unit: "hour" } },
           spendUsd: { $sum: "$costUsd" },
           calls: { $sum: 1 },
           avgLatencyMs: { $avg: "$latencyMs" },
-          errors: { $sum: {$cond: [{ $gte: ["$statusCode", 400] }, 1, 0] } },
+          errors: { $sum: { $cond: [{ $gte: ["$statusCode", 400] }, 1, 0] } },
         },
       },
-      { $sort: { _id: 1 } }, {$setWindowFields: {
+      { $sort: { _id: 1 } },
+      {
+        $setWindowFields: {
           sortBy: { _id: 1 },
           output: {
-            baselineUsd: {
-              $avg: "$spendUsd",
-              window: { documents: [-6, -1] },
-            },
+            baselineUsd: { $avg: "$spendUsd", window: { documents: [-6, -1] } },
           },
         },
       },
@@ -52,7 +75,7 @@ router.get("/analytics/overview", async (req, res) => {
           _id: 0,
           hour: "$_id",
           spendUsd: { $round: ["$spendUsd", 2] },
-          baselineUsd: { $round: [{$ifNull: ["$baselineUsd", "$spendUsd"] }, 2] },
+          baselineUsd: { $round: [{ $ifNull: ["$baselineUsd", "$spendUsd"] }, 2] },
           calls: 1,
           avgLatencyMs: { $round: ["$avgLatencyMs", 0] },
           errors: 1,
@@ -68,43 +91,18 @@ router.get("/analytics/overview", async (req, res) => {
     ]).toArray();
 
     const providerBreakdown = await db.collection("api_logs").aggregate([
-      { $match: { timestamp: {$gte: since } } },
-      {
-        $group: {
-          _id: "$meta.provider",
-          spendUsd: { $sum: "$costUsd" },
-          calls: { $sum: 1 },
-        },
-      },
-      { $sort: { spendUsd: -1 } }, {$project: {
-          _id: 0,
-          provider: "$_id",
-          spendUsd: { $round: ["$spendUsd", 2] },
-          calls: 1,
-        },
-      },
+      { $match: { timestamp: { $gte: since } } },
+      { $group: { _id: "$meta.provider", spendUsd: { $sum: "$costUsd" }, calls: { $sum: 1 } } },
+      { $sort: { spendUsd: -1 } },
+      { $project: { _id: 0, provider: "$_id", spendUsd: { $round: ["$spendUsd", 2] }, calls: 1 } },
     ]).toArray();
 
     const topEndpoints = await db.collection("api_logs").aggregate([
-      { $match: { timestamp: {$gte: since } } },
-      {
-        $group: {
-          _id: { provider: "$meta.provider", endpoint: "$meta.endpoint" },
-          spendUsd: { $sum: "$costUsd" },
-          calls: { $sum: 1 },
-          avgLatencyMs: { $avg: "$latencyMs" },
-        },
-      },
+      { $match: { timestamp: { $gte: since } } },
+      { $group: { _id: { provider: "$meta.provider", endpoint: "$meta.endpoint" }, spendUsd: { $sum: "$costUsd" }, calls: { $sum: 1 }, avgLatencyMs: { $avg: "$latencyMs" } } },
       { $sort: { spendUsd: -1 } },
-      { $limit: 8 }, {$project: {
-          _id: 0,
-          provider: "$_id.provider",
-          endpoint: "$_id.endpoint",
-          spendUsd: { $round: ["$spendUsd", 2] },
-          calls: 1,
-          avgLatencyMs: { $round: ["$avgLatencyMs", 0] },
-        },
-      },
+      { $limit: 8 },
+      { $project: { _id: 0, provider: "$_id.provider", endpoint: "$_id.endpoint", spendUsd: { $round: ["$spendUsd", 2] }, calls: 1, avgLatencyMs: { $round: ["$avgLatencyMs", 0] } } },
     ]).toArray();
 
     const totalSpend = Number(timeline.reduce((acc, row) => acc + row.spendUsd, 0).toFixed(2));
@@ -113,13 +111,7 @@ router.get("/analytics/overview", async (req, res) => {
     const projectedMonthlyBurn = Number(((totalSpend / hours) * 24 * 30).toFixed(2));
 
     res.json({
-      kpis: {
-        totalSpend,
-        projectedMonthlyBurn,
-        openAnomalies,
-        totalCalls,
-        topEndpoint: topEndpoints[0]?.endpoint || "N/A",
-      },
+      kpis: { totalSpend, projectedMonthlyBurn, openAnomalies, totalCalls, topEndpoint: topEndpoints[0]?.endpoint || "N/A" },
       activeRule,
       timeline,
       providerBreakdown,
@@ -131,7 +123,7 @@ router.get("/analytics/overview", async (req, res) => {
   }
 });
 
-// GET /api/v1/providers — Distinct providers currently logged
+// GET /api/v1/providers
 router.get("/providers", async (req, res) => {
   try {
     const db = await connectDB();
@@ -142,13 +134,25 @@ router.get("/providers", async (req, res) => {
   }
 });
 
-// GET /api/v1/logs
+// GET /api/v1/tenants
+router.get("/tenants", async (req, res) => {
+  try {
+    const db = await connectDB();
+    const list = await db.collection("api_logs").distinct("meta.tenantId");
+    res.json(list.filter(Boolean).sort());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/v1/logs (supports provider & tenant filters + Time-Series explainStats)
 router.get("/logs", async (req, res) => {
   try {
     const db = await connectDB();
-    const { provider, endpoint, limit = 50 } = req.query;
+    const { provider, tenantId, endpoint, limit = 50 } = req.query;
     const filter = {};
     if (provider && provider !== "ALL") filter["meta.provider"] = provider;
+    if (tenantId && tenantId !== "ALL") filter["meta.tenantId"] = tenantId;
     if (endpoint) filter["meta.endpoint"] = endpoint;
 
     const maxDocs = Math.min(Number(limit), 200);
@@ -170,23 +174,13 @@ router.get("/logs", async (req, res) => {
       return node.stage || null;
     }
 
-    const stage = findStage(winPlan) || "COLLSCAN";
-    const totalDocsExamined =
-      stats.totalDocsExamined ??
-      explain.stages?.[0]?.$cursor?.executionStats?.totalDocsExamined ??
-      0;
-    const executionTimeMillis =
-      stats.executionTimeMillis ??
-      explain.stages?.[0]?.$cursor?.executionStats?.executionTimeMillis ??
-      0;
-
     res.json({
       logs,
       explainStats: {
-        executionTimeMillis,
-        totalDocsExamined,
+        executionTimeMillis: stats.executionTimeMillis ?? 0,
+        totalDocsExamined: stats.totalDocsExamined ?? 0,
         nReturned: logs.length,
-        stage,
+        stage: findStage(winPlan) || "COLLSCAN",
       },
     });
   } catch (err) {
@@ -194,38 +188,63 @@ router.get("/logs", async (req, res) => {
   }
 });
 
-// POST /api/v1/ingest — Custom API/Service manual log ingestion
+// POST /api/v1/ingest (Cost + Quota + 429 Rate-Limit detection + Webhook)
 router.post("/ingest", async (req, res) => {
   try {
     const db = await connectDB();
-    const {
-      provider,
-      endpoint,
-      tenantId = "default_app",
-      costUsd,
-      latencyMs = 200,
-      statusCode = 200,
-    } = req.body;
-
+    const { provider, endpoint, tenantId = "default_app", costUsd, latencyMs = 200, statusCode = 200 } = req.body;
     if (!provider || !endpoint || isNaN(Number(costUsd))) {
       return res.status(400).json({ error: "provider, endpoint, and numeric costUsd are required" });
     }
 
     const numericCost = Number(costUsd);
+    const numericStatus = Number(statusCode) || 200;
     const doc = {
       timestamp: new Date(),
       meta: { provider: String(provider).trim(), endpoint: String(endpoint).trim(), tenantId: String(tenantId).trim() },
       costUsd: numericCost,
       latencyMs: Number(latencyMs) || 200,
-      statusCode: Number(statusCode) || 200,
+      statusCode: numericStatus,
     };
 
     await db.collection("api_logs").insertOne(doc);
 
-    // Check against active alert rules
     const rule = await getActiveThreshold(db, doc.meta.provider);
     let triggeredAnomaly = null;
-    if (numericCost >= rule.thresholdUsd) {
+
+    if (numericStatus === 429) {
+      triggeredAnomaly = {
+        provider: doc.meta.provider,
+        endpoint: doc.meta.endpoint,
+        severity: "CRITICAL",
+        status: "OPEN",
+        multiplier: 1,
+        actualSpendUsd: numericCost,
+        baselineSpendUsd: rule.thresholdUsd,
+        message: `Rate limit (HTTP 429) hit on ${doc.meta.provider} ${doc.meta.endpoint}`,
+        detectedAt: new Date(),
+      };
+    } else if (rule.maxCallsPerDay && rule.maxCallsPerDay > 0) {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const todayCalls = await db.collection("api_logs").countDocuments({
+        "meta.provider": doc.meta.provider,
+        timestamp: { $gte: startOfDay },
+      });
+      if (todayCalls >= rule.maxCallsPerDay) {
+        triggeredAnomaly = {
+          provider: doc.meta.provider,
+          endpoint: doc.meta.endpoint,
+          severity: "WARNING",
+          status: "OPEN",
+          multiplier: Number((todayCalls / rule.maxCallsPerDay).toFixed(1)),
+          actualSpendUsd: numericCost,
+          baselineSpendUsd: rule.thresholdUsd,
+          message: `Daily quota (${todayCalls}/${rule.maxCallsPerDay} calls) exceeded on ${doc.meta.provider}`,
+          detectedAt: new Date(),
+        };
+      }
+    } else if (numericCost >= rule.thresholdUsd) {
       triggeredAnomaly = {
         provider: doc.meta.provider,
         endpoint: doc.meta.endpoint,
@@ -237,7 +256,11 @@ router.post("/ingest", async (req, res) => {
         message: `Threshold exceeded on ${doc.meta.provider} ${doc.meta.endpoint} (rule: ${rule.name})`,
         detectedAt: new Date(),
       };
+    }
+
+    if (triggeredAnomaly) {
       await db.collection("anomalies").insertOne(triggeredAnomaly);
+      if (triggeredAnomaly.severity === "CRITICAL") sendWebhookAlert(db, triggeredAnomaly);
     }
 
     res.status(201).json({ ok: true, doc, triggeredAnomaly });
@@ -251,6 +274,7 @@ router.post("/simulate-spike", async (req, res) => {
   try {
     const db = await connectDB();
     const { provider = "OpenAI", endpoint = "/api/v1/chat", type = "SPIKE" } = req.body;
+    const tenants = ["tenant_alpha", "buildcrop-store", "prod_app"];
     const now = Date.now();
     const count = type === "SPIKE" ? 30 : 8;
     const costMin = type === "SPIKE" ? 0.16 : 0.02;
@@ -258,7 +282,7 @@ router.post("/simulate-spike", async (req, res) => {
 
     const batch = Array.from({ length: count }, (_, i) => ({
       timestamp: new Date(now - i * 1500),
-      meta: { provider, endpoint, tenantId: "tenant_alpha" },
+      meta: { provider, endpoint, tenantId: tenants[i % tenants.length] },
       costUsd: Number((costMin + Math.random() * (costMax - costMin)).toFixed(4)),
       latencyMs: Math.floor(600 + Math.random() * 900),
       statusCode: type === "SPIKE" && Math.random() < 0.25 ? 429 : 200,
@@ -282,15 +306,10 @@ router.post("/simulate-spike", async (req, res) => {
         detectedAt: new Date(),
       };
       await db.collection("anomalies").insertOne(createdAnomaly);
+      sendWebhookAlert(db, createdAnomaly);
     }
 
-    res.status(201).json({
-      ok: true,
-      injectedLogs: batch.length,
-      totalInjectedUsd: totalInjected,
-      anomaly: createdAnomaly,
-      evaluatedRule: rule,
-    });
+    res.status(201).json({ ok: true, injectedLogs: batch.length, totalInjectedUsd: totalInjected, anomaly: createdAnomaly, evaluatedRule: rule });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -339,12 +358,13 @@ router.get("/alert-rules", async (req, res) => {
 router.post("/alert-rules", async (req, res) => {
   try {
     const db = await connectDB();
-    const { name, provider, thresholdUsd, multiplier } = req.body;
+    const { name, provider, thresholdUsd, multiplier, maxCallsPerDay } = req.body;
     const rule = {
       name: String(name).trim(),
       provider,
       thresholdUsd: Number(thresholdUsd),
       multiplier: Number(multiplier),
+      maxCallsPerDay: maxCallsPerDay ? Number(maxCallsPerDay) : null,
       enabled: true,
       createdAt: new Date(),
     };
@@ -355,7 +375,7 @@ router.post("/alert-rules", async (req, res) => {
   }
 });
 
-// PATCH /api/v1/alert-rules/:id (Edit threshold/multiplier or Toggle enabled)
+// PATCH /api/v1/alert-rules/:id
 router.patch("/alert-rules/:id", async (req, res) => {
   try {
     const db = await connectDB();
@@ -364,12 +384,10 @@ router.patch("/alert-rules/:id", async (req, res) => {
     if (req.body.provider !== undefined) updates.provider = req.body.provider;
     if (req.body.thresholdUsd !== undefined) updates.thresholdUsd = Number(req.body.thresholdUsd);
     if (req.body.multiplier !== undefined) updates.multiplier = Number(req.body.multiplier);
+    if (req.body.maxCallsPerDay !== undefined) updates.maxCallsPerDay = req.body.maxCallsPerDay ? Number(req.body.maxCallsPerDay) : null;
     if (req.body.enabled !== undefined) updates.enabled = Boolean(req.body.enabled);
 
-    await db.collection("alert_rules").updateOne(
-      { _id: new ObjectId(req.params.id) },
-      { $set: updates }
-    );
+    await db.collection("alert_rules").updateOne({ _id: new ObjectId(req.params.id) }, { $set: updates });
     const updated = await db.collection("alert_rules").findOne({ _id: new ObjectId(req.params.id) });
     res.json(updated);
   } catch (err) {
