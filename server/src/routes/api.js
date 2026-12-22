@@ -157,18 +157,35 @@ router.get("/logs", async (req, res) => {
       db.collection("api_logs").find(filter).sort({ timestamp: -1 }).limit(maxDocs).explain("executionStats"),
     ]);
 
-    const stats = explain.executionStats || {};
-    const stage =
-      explain.queryPlanner?.winningPlan?.inputStage?.stage ||
-      explain.queryPlanner?.winningPlan?.stage ||
-      "COLLSCAN";
+    const cursorExplain = explain.stages?.[0]?.$cursor || explain;
+    const stats = cursorExplain.executionStats || explain.executionStats || {};
+    const winPlan = cursorExplain.queryPlanner?.winningPlan || {};
+
+    function findStage(node) {
+      if (!node) return null;
+      if (node.stage === "IXSCAN") return "IXSCAN";
+      if (node.inputStage) return findStage(node.inputStage);
+      if (node.inputStages) return node.inputStages.map(findStage).find(Boolean);
+      if (node.queryPlan) return findStage(node.queryPlan);
+      return node.stage || null;
+    }
+
+    const stage = findStage(winPlan) || "COLLSCAN";
+    const totalDocsExamined =
+      stats.totalDocsExamined ??
+      explain.stages?.[0]?.$cursor?.executionStats?.totalDocsExamined ??
+      0;
+    const executionTimeMillis =
+      stats.executionTimeMillis ??
+      explain.stages?.[0]?.$cursor?.executionStats?.executionTimeMillis ??
+      0;
 
     res.json({
       logs,
       explainStats: {
-        executionTimeMillis: stats.executionTimeMillis ?? 0,
-        totalDocsExamined: stats.totalDocsExamined ?? 0,
-        nReturned: stats.nReturned ?? logs.length,
+        executionTimeMillis,
+        totalDocsExamined,
+        nReturned: logs.length,
         stage,
       },
     });
