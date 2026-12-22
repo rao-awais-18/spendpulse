@@ -432,7 +432,7 @@ export default function App() {
                 <div className="grid grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] text-zinc-400 mb-1">Provider</label>
-                    <select value={ruleForm.provider} onChange={(e) => setRuleForm({ ...ruleForm, provider: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white"><option>OpenAI</option><option>AWS</option><option>Stripe</option><option>Twilio</option><option>ALL</option></select>
+                    <select value={ruleForm.provider} onChange={(e) => setRuleForm({ ...ruleForm, provider: e.target.value })} className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-2 text-xs text-white">{["ALL", ...providers].map((p) => <option key={p} value={p}>{p}</option>)}</select>
                   </div>
                   <div>
                     <label className="block text-[11px] text-zinc-400 mb-1">Min Spend ({cur.symbol})</label>
