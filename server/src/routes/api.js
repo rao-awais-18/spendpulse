@@ -328,18 +328,41 @@ router.get("/anomalies", async (req, res) => {
   }
 });
 
-// PATCH /api/v1/anomalies/:id
+// PATCH /api/v1/anomalies/:id (Uses MongoDB Multi-Document ACID Transaction)
 router.patch("/anomalies/:id", async (req, res) => {
+  const db = await connectDB();
+  const { status } = req.body;
+  if (!["OPEN", "ACKNOWLEDGED", "RESOLVED"].includes(status)) {
+    return res.status(400).json({ error: "Invalid status" });
+  }
+
+  const client = db.client;
+  const session = client.startSession();
   try {
-    const db = await connectDB();
-    const { status } = req.body;
-    if (!["OPEN", "ACKNOWLEDGED", "RESOLVED"].includes(status)) {
-      return res.status(400).json({ error: "Invalid status" });
-    }
-    await db.collection("anomalies").updateOne({ _id: new ObjectId(req.params.id) }, { $set: { status } });
-    res.json({ ok: true, id: req.params.id, status });
+    await session.withTransaction(async () => {
+      const anomalyId = new ObjectId(req.params.id);
+      const upd = await db.collection("anomalies").updateOne(
+        { _id: anomalyId },
+        { $set: { status, updatedAt: new Date() } },
+        { session }
+      );
+      if (upd.matchedCount === 0) throw new Error("Anomaly not found");
+
+      await db.collection("audit_logs").insertOne(
+        {
+          action: "ANOMALY_STATUS_CHANGE",
+          anomalyId,
+          newStatus: status,
+          timestamp: new Date(),
+        },
+        { session }
+      );
+    });
+    res.json({ ok: true, id: req.params.id, status, transactional: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  } finally {
+    await session.endSession();
   }
 });
 
